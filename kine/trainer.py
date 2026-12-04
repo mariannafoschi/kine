@@ -55,6 +55,16 @@ class Trainer(train_state.TrainState):
 
     batch_stats: Any | None = None
 
+    @classmethod
+    def create(
+            cls, *, apply_fn, params, tx,
+            selective_checkpointing: bool = False, **kwargs
+    ):
+        """Create a training state with optional selective checkpointing."""
+        if selective_checkpointing:
+            apply_fn = mo.checkpoint_apply_fn(apply_fn)
+        return super().create(apply_fn=apply_fn, params=params, tx=tx, **kwargs)
+
     @staticmethod
     @jax.jit
     def train_step(kwargs: OrderedDict) -> list[Array]:
@@ -115,7 +125,7 @@ class Trainer(train_state.TrainState):
         loss, (*updates, ldict, video) = Trainer._which_loss_fn(
             *args, **kwargs
         )
-        updates = [jax.tree_map(lambda x: jnp.mean(x, axis=0), updates[i])
+        updates = [jax.tree_util.tree_map(lambda x: jnp.mean(x, axis=0), updates[i])
                     for i in range(len(updates))]
         return loss, (updates, ldict, video)
 
