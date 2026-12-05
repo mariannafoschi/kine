@@ -463,7 +463,12 @@ class Obsdata(eh.obsdata.Obsdata):
         """
         # Use the same target, sigma, and A keys for both Fourier methods
         if ttype.lower() == 'nufft':
-            return Obsdata._get_static_nufft_data(obs, dtype, prior, nufft_eps)
+            if isinstance(obs, list):
+                return Obsdata._get_multiframe_nufft_data(obs, dtype, prior, nufft_eps)
+            values = Obsdata._get_static_nufft_data(obs, dtype, prior, nufft_eps)
+            if values[0].size == 0:
+                raise ValueError(f"No measurements available for {dtype}")
+            return values
         # Check whether single or list of obs
         if not isinstance(obs, list):
             # mbreve data products
@@ -590,14 +595,43 @@ class Obsdata(eh.obsdata.Obsdata):
                 else:
                     rows = obsh.reduce_quad_minimal(obs, rows, ctype='logcamp')
                 value_field, sigma_field, nlegs = 'camp', 'sigmaca', 4
-            target, sigma = rows[value_field], rows[sigma_field]
-            # Keep each closure's baseline legs together and in ehtim's order
-            uv = np.stack([np.column_stack([rows[f'u{leg}'], rows[f'v{leg}']])
-                           for leg in range(1, nlegs+1)])
+            if len(rows) == 0:
+                # An epoch may have visibilities but no complete closure triangles or quadrangles
+                target, sigma = np.empty(0), np.empty(0)
+                uv = np.empty((nlegs, 0, 2))
+            else:
+                target, sigma = rows[value_field], rows[sigma_field]
+                # Keep each closure's baseline legs together and in ehtim's order
+                uv = np.stack([np.column_stack([rows[f'u{leg}'], rows[f'v{leg}']])
+                               for leg in range(1, nlegs+1)])
 
         operator = NUFFT.from_uv(uv, prior, eps)
         return [jnp.asarray(target).reshape(1, -1),
                 jnp.asarray(sigma).reshape(1, -1), operator]
+
+    @staticmethod
+    def _get_multiframe_nufft_data(obslist, dtype, prior, eps=1e-6):
+        """Prepare each frame's measurements and pad them to a common length.
+
+        Keep observation order so each operator samples the matching image.
+        The padding mask excludes added rows and frames without this product.
+        """
+        if not obslist:
+            raise ValueError("At least one observation is required")
+        frames = [Obsdata._get_static_nufft_data(obs, dtype, prior, eps)
+                  for obs in obslist]
+        maxvis = max(target.shape[-1] for target, _, _ in frames)
+        if maxvis == 0:
+            raise ValueError(f"No measurements available for {dtype}")
+        # Use finite placeholders, including for log-amplitude's sigma / target
+        target = jnp.stack([jnp.pad(t[0], (0, maxvis-t.shape[-1]), constant_values=1)
+                            for t, _, _ in frames])
+        sigma = jnp.stack([jnp.pad(s[0], (0, maxvis-s.shape[-1]), constant_values=1)
+                           for _, s, _ in frames])
+        padmask = jnp.stack([jnp.arange(maxvis) < t.shape[-1]
+                             for t, _, _ in frames])
+        operator = NUFFT.stack([op for _, _, op in frames])
+        return [target, sigma, operator, padmask]
 
     @staticmethod
     def get_data_nfft(

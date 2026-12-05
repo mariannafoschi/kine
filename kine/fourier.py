@@ -17,12 +17,13 @@ except ImportError:
 
 @struct.dataclass
 class NUFFT:
-    """NUFFT operator to predict visibilities from an image.
+    """NUFFT operator to predict visibilities from one or more images.
 
     Stores the (u, v) coordinates and pixel corrections instead of a dense
     Fourier matrix A. The first array axis indexes the baseline legs of each
     data product: one for an ordinary visibility (e.g., visI), three for a
-    triangle closure, or four for a quadrangle closure.
+    triangle closure, or four for a quadrangle closure. Stacked operators
+    have a frame axis before the baseline-leg axis.
 
     ``shape`` gives the image dimensions and ``eps`` the requested NUFFT accuracy.
     Both are fixed when JAX compiles the transform, so no global image size is needed.
@@ -48,8 +49,6 @@ class NUFFT:
             raise ValueError("Tolerance for NUFFT computation must be finite and positive")
         if (uv.ndim != 3 or uv.shape[-1] != 2 or not np.isrealobj(uv) or not np.isfinite(uv).all()):
             raise ValueError("UV coordinates must have shape (nvis, 2) or (nlegs, nvis, 2), with finite real values")
-        if uv.size == 0:
-            raise ValueError("NUFFT requires at least one UV point")
         if not np.isfinite(prior.psize) or prior.psize <= 0:
             raise ValueError("Pixel size must be finite and positive")
         # Scale uv by pixel size, following Obsdata.get_uvpoints
@@ -70,17 +69,38 @@ class NUFFT:
             float(eps)
         )
 
-    def __call__(self, image):
-        """Predict complex visibilities for every UV point and baseline leg."""
-        # Restore flat pixel values to a (row, column) image
-        image = jnp.asarray(image)
-        image = image.reshape(self.shape).astype(jnp.result_type(image.dtype, 1j))
-        # Image axes are (y, x), so pass (v, u), as Trainer's video NUFFT does
-        def sample_leg(u, v, pixel_factor):
-            return nufft2(image, v, u, eps=self.eps) * pixel_factor
-        # Use the same candidate image for each leg; output shape is (nlegs, nvis)
-        return jax.vmap(sample_leg)(
-            self.u.astype(image.real.dtype),
-            self.v.astype(image.real.dtype),
-            self.factor.astype(image.dtype)
+    @classmethod
+    def stack(cls, operators):
+        """Pad and stack one operator per frame, keeping their input order."""
+        maxvis = max(op.u.shape[-1] for op in operators)
+        # Frames can have different row counts, so pad each to the longest list
+        def pad(values, fill=0):
+            return jnp.stack([
+                jnp.pad(value, ((0, 0), (0, maxvis-value.shape[-1])),
+                        constant_values=fill)
+                for value in values
+            ])
+        return cls(
+            pad([op.u for op in operators]),
+            pad([op.v for op in operators]),
+            pad([op.factor for op in operators], fill=1),
+            operators[0].shape,
+            operators[0].eps
         )
+
+    def __call__(self, image):
+        """Predict visibilities with shape (legs, rows) or (frames, legs, rows)."""
+        image = jnp.asarray(image)
+        nframes = self.u.shape[0] if self.u.ndim == 3 else 1
+        image = image.reshape((nframes,) + self.shape).astype(jnp.result_type(image.dtype, 1j))
+        if self.u.shape[-1] == 0:
+            return jnp.zeros(self.u.shape, dtype=image.dtype)
+        # Image axes are (y, x), so pass (v, u), as Trainer's video NUFFT does
+        def sample_frame(img, u, v, factor):
+            # Sample all baseline legs together, then restore the leg axis
+            vis = nufft2(img, v.ravel().astype(img.real.dtype),
+                         u.ravel().astype(img.real.dtype), eps=self.eps)
+            return vis.reshape(u.shape) * factor.astype(img.dtype)
+        if self.u.ndim == 2:
+            return sample_frame(image[0], self.u, self.v, self.factor)
+        return jax.vmap(sample_frame)(image, self.u, self.v, self.factor)

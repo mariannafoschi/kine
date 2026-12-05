@@ -399,11 +399,16 @@ class Trainer(train_state.TrainState):
         data = kwargs.get('data')
         grid = kwargs.get('grid')
         lcurve = kwargs.get('lcurve')
+        lognu = kwargs.get('lognu')
+        mask = kwargs.get('mask')
         # Get network output and batch stats
         netout, updates = apply_fn(
             {'params': params, 'batch_stats': batch_stats},
             grid, train=True, mutable=['batch_stats']
         )
+        # Convert spectral parameters to one brightness image per frequency
+        if lognu is not None:
+            netout = mo.NeuralFieldSpectral.expand(netout, lognu)
         # Separate polarimetric channels
         polchan = ['I']
         if netout.shape[-1] == 4:
@@ -438,7 +443,8 @@ class Trainer(train_state.TrainState):
         if lcurve is not None:
             chi2 = Trainer._loss_lcurve(
                 lcurve,
-                netoutpol['I']
+                netoutpol['I'],
+                mask=mask
             )
             ldict['lcurve'] = chi2
         # Total loss
@@ -833,7 +839,8 @@ class Trainer(train_state.TrainState):
         """
         # Use the NUFFT operator selected during data preparation
         if isinstance(data.get('A'), NUFFT):
-            return Trainer._loss_chi_2d_nufft(video, data, dtype)
+            return Trainer._loss_chi_nufft(video, data, dtype,
+                                         kwargs.get('gain_corr_data'))
         # Check if static (no padmask) or dynamic imaging
         if 'padmask' in data:
             # Check if using NUFFT
@@ -924,31 +931,39 @@ class Trainer(train_state.TrainState):
                 return Trainer._loss_bs_2d(video, data)
 
     @staticmethod
-    def _loss_chi_2d_nufft(image, data, dtype):
-        """Compute a data-product loss using NUFFT predictions.
+    def _loss_chi_nufft(image, data, dtype, gain_corr_data=None):
+        """Compute a static or multi-frame loss using NUFFT predictions.
 
         ``dtype`` excludes the polarization letter, e.g. ``vis`` from ``visI``.
         """
-        if 'padmask' in data:
-            raise ValueError("This NUFFT path expects data without a padding mask")
         vis = data['A'](image)
-        # Reuse the existing NUFFT losses; the mask of ones includes every row
-        values = {'target': data['target'], 'sigma': data['sigma'],
-                  'padmask': jnp.ones_like(data['sigma'])}
+        # Add a frame axis so single images and videos use the same indexing
+        if vis.ndim == 2:
+            vis = vis[None, ...]
+        padmask = data.get('padmask', jnp.ones_like(data['sigma']))
+        # Use 1 for padded predictions to avoid undefined gradients in logs or phases
+        # The mask still excludes these entries from the loss
+        vis = jnp.where(padmask[:, None, :], vis, 1 + 0j)
+        target = data['target']
+        # Use gain-corrected visibility or amplitude targets, as in the DFT path
+        if gain_corr_data is not None and dtype in ('vis', 'amp', 'logamp'):
+            target = gain_corr_data
+        values = {'target': target, 'sigma': data['sigma'], 'padmask': padmask}
         # Form the requested product from its baseline legs (one, three or four)
         if dtype == 'vis':
-            return Trainer._loss_vis_3d_nfft(vis[0], values)
+            return Trainer._loss_vis_3d_nfft(vis[:, 0, :], values)
         if dtype == 'amp':
-            return Trainer._loss_amp_3d_nfft(jnp.abs(vis[0]), values)
+            return Trainer._loss_amp_3d_nfft(jnp.abs(vis[:, 0, :]), values)
         if dtype == 'logamp':
-            return Trainer._loss_logamp_3d_nfft(jnp.log(jnp.abs(vis[0]) + 1e-12), values)
+            return Trainer._loss_logamp_3d_nfft(jnp.log(jnp.abs(vis[:, 0, :]) + 1e-12), values)
         if dtype == 'bs':
-            return Trainer._loss_vis_3d_nfft(jnp.prod(vis, axis=0), values)
+            return Trainer._loss_vis_3d_nfft(jnp.prod(vis, axis=1), values)
         if dtype == 'cphase':
-            return Trainer._loss_cphase_3d_nfft(jnp.angle(jnp.prod(vis, axis=0)), values)
+            return Trainer._loss_cphase_3d_nfft(jnp.angle(jnp.prod(vis, axis=1)), values)
         if dtype == 'logcamp':
             logs = jnp.log(jnp.abs(vis))
-            return Trainer._loss_logcamp_3d_nfft(logs[0]+logs[1]-logs[2]-logs[3], values)
+            return Trainer._loss_logcamp_3d_nfft(
+                logs[:, 0, :]+logs[:, 1, :]-logs[:, 2, :]-logs[:, 3, :], values)
         raise NotImplementedError(f"NUFFT data product {dtype!r} is not supported")
 
 # Data product loss functions --------------------------------------------------
