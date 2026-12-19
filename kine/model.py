@@ -22,9 +22,26 @@ from functools import partial
 import numpy as np
 
 from flax import linen as nn
+import jax
 from jax import Array
 from jax import numpy as jnp
 from jax.typing import ArrayLike
+
+
+def checkpoint_apply_fn(apply_fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap the network's apply function with selective checkpointing.
+
+    Call the original apply function through ``jax.checkpoint``.
+    """
+    def apply(variables, grid, train, mutable=False):
+        def forward(variables, grid):
+            return apply_fn(variables, grid, train=train, mutable=mutable)
+        return jax.checkpoint(
+            forward,
+            # Keep matmul outputs for the backward pass and recompute other intermediates
+            policy=jax.checkpoint_policies.dots_with_no_batch_dims_saveable
+        )(variables, grid)
+    return apply
 
 
 def sharpgelu(x: ArrayLike, s: float = 3.0) -> Array:
