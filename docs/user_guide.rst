@@ -479,8 +479,7 @@ is only there to speed up this (purely CPU-side) preparation.
        activ=nn.gelu,                # hidden activation
        outactiv=nn.softplus,         # output activation for Stokes I
        outshift=h.outshift,          # shift before the output activation
-       scaling_i=h.scaling_i,        # Stokes I output scaling
-       remat=h.remat                 # recompute hidden layers in backprop
+       scaling_i=h.scaling_i         # Stokes I output scaling
    )
    variables = network.init(rkey, jnp.ones([grid.shape[-1]]), train=True)
 

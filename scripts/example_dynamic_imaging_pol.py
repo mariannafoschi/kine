@@ -166,8 +166,7 @@ network = mo.NeuralFieldPol(
     activ=sharpgelu,
     outactiv=nn.sigmoid,
     outshift=h.outshift,
-    scaling_ml=h.scaling_ml,
-    remat=h.remat
+    scaling_ml=h.scaling_ml
 )
 variables = network.init(rkey, jnp.ones([grid.shape[-1]]), train=True)
 
@@ -180,7 +179,8 @@ state = tr.Trainer.create(
     apply_fn=network.apply,
     params=variables['params'],
     batch_stats=variables['batch_stats'],
-    tx=optax.adamax(sched)
+    tx=optax.adamax(sched),
+    selective_checkpointing=h.selckpt
 )
 
 # ______________________________________________________________________________

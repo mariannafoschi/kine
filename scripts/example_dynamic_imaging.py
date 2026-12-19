@@ -195,8 +195,7 @@ s_network = mo.NeuralField(
     activ=nn.gelu,
     outactiv=nn.sigmoid,
     outshift=h.outshift,
-    scaling_i=h.scaling_i,
-    remat=h.remat
+    scaling_i=h.scaling_i
 )
 s_variables = s_network.init(rkey, jnp.ones([s_grid.shape[-1]]), train=True)
 
@@ -209,7 +208,8 @@ s_state = tr.Trainer.create(
     apply_fn=s_network.apply,
     params=s_variables['params'],
     batch_stats=s_variables['batch_stats'],
-    tx=optax.adamax(s_sched)
+    tx=optax.adamax(s_sched),
+    selective_checkpointing=h.selckpt
 )
 
 # Dynamic Neural Field
@@ -221,8 +221,7 @@ d_network = mo.NeuralField(
     activ=nn.gelu,
     outactiv=nn.sigmoid,
     outshift=h.outshift,
-    scaling_i=h.scaling_i,
-    remat=h.remat
+    scaling_i=h.scaling_i
 )
 d_variables = d_network.init(rkey, jnp.ones([d_grid.shape[-1]]), train=True)
 
@@ -235,7 +234,8 @@ d_state = tr.Trainer.create(
     apply_fn=d_network.apply,
     params=d_variables['params'],
     batch_stats=d_variables['batch_stats'],
-    tx=optax.adamax(d_sched)
+    tx=optax.adamax(d_sched),
+    selective_checkpointing=h.selckpt
 )
 
 # ______________________________________________________________________________
@@ -527,7 +527,8 @@ s_state = tr.Trainer.create(
     apply_fn=s_network.apply,
     params=s_variables['params'],
     batch_stats=s_variables['batch_stats'],
-    tx=optax.adamax(s_sched)
+    tx=optax.adamax(s_sched),
+    selective_checkpointing=h.selckpt
 )
 
 # Dynamic Neural Field
@@ -542,7 +543,8 @@ d_state = tr.Trainer.create(
     apply_fn=d_network.apply,
     params=d_variables['params'],
     batch_stats=d_variables['batch_stats'],
-    tx=optax.adamax(d_sched)
+    tx=optax.adamax(d_sched),
+    selective_checkpointing=h.selckpt
 )
 
 # ........................................
@@ -869,7 +871,8 @@ s_state = tr.Trainer.create(
     apply_fn=s_network.apply,
     params=s_variables['params'],
     batch_stats=s_variables['batch_stats'],
-    tx=optax.adamax(s_sched)
+    tx=optax.adamax(s_sched),
+    selective_checkpointing=h.selckpt
 )
 
 # Change activation
@@ -888,7 +891,8 @@ d_state = tr.Trainer.create(
     apply_fn=d_network.apply,
     params=d_variables['params'],
     batch_stats=d_variables['batch_stats'],
-    tx=optax.adamax(d_sched)
+    tx=optax.adamax(d_sched),
+    selective_checkpointing=h.selckpt
 )
 
 # ........................................

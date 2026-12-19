@@ -101,31 +101,6 @@ def posenc(x: ArrayLike, degs: tuple[int]) -> Array:
         out.append(sins)
     return jnp.concatenate(out, axis=-1)
 
-class _HiddenLayer(nn.Module):
-    """One hidden layer of the neural fields: dense, batch norm, activation.
-
-    The dense and batch norm layers are created by the parent network and
-    only applied here, so that their parameters keep the parent's names
-    (``Dense_i``, ``BatchNorm_i``) and the same initialization. Wrapping this
-    module in ``nn.remat`` recomputes the layer's activations in the backward
-    pass instead of storing them, which reduces the training memory.
-
-    Args:
-        dense: Dense layer.
-        bnorm: Batch normalization layer, or None.
-        activ: Activation function.
-    """
-
-    dense: nn.Module
-    bnorm: nn.Module | None
-    activ: Callable[..., Any]
-
-    def __call__(self, x: ArrayLike) -> Array:
-        x = self.dense(x)
-        if self.bnorm is not None:
-            x = self.bnorm(x)
-        return self.activ(x)
-
 class NeuralField(nn.Module):
     """Neural network modeling a total intensity or full polarimetric video.
     
@@ -146,9 +121,6 @@ class NeuralField(nn.Module):
         skipat: Skip connection layer
         scaling_i: Sigmoid scaling for Stokes I ([0, 1] -> [0, scaling_i])
         scaling_ml: Sigmoid scaling for ml ([0, 1] -> [0, scaling_ml])
-        remat: If true, recompute the hidden layers in the backward pass
-            instead of storing their activations. Reduces the training
-            memory at the cost of extra computation.
     """
 
     posenc_deg: tuple[int] = (0, 0, 0)
@@ -162,7 +134,6 @@ class NeuralField(nn.Module):
     skipat: int = 0
     scaling_i: float = 1.0
     scaling_ml: float = 1.0
-    remat: bool = False
 
     @nn.compact
     def __call__(self, x: ArrayLike, train: bool) -> Array:
@@ -186,13 +157,11 @@ class NeuralField(nn.Module):
         # Init skip connection
         skip = 0
         # Multi Layer Perceptron
-        hidden_layer = nn.remat(_HiddenLayer) if self.remat else _HiddenLayer
         for i in range(self.depth+1):
-            x = hidden_layer(
-                dense_layer(self.width),
-                bnorm_layer() if self.do_bnorm else None,
-                self.activ
-            )(x)
+            x = dense_layer(self.width)(x)
+            if self.do_bnorm:
+                x = bnorm_layer()(x)
+            x = self.activ(x)
             # Save output for skip connection
             if i == self.skipat:
                 skip += x
@@ -258,9 +227,6 @@ class NeuralFieldSpectral(nn.Module):
         alpha_range: Bound of the spectral index,
             alpha in [-alpha_range, alpha_range].
         beta_range: Bound of the curvature, beta in [-beta_range, beta_range].
-        remat: If true, recompute the hidden layers in the backward pass
-            instead of storing their activations. Reduces the training
-            memory at the cost of extra computation.
     """
 
     posenc_deg: tuple[int] = (0, 0, 0)
@@ -275,7 +241,6 @@ class NeuralFieldSpectral(nn.Module):
     scaling_i: float = 1.0
     alpha_range: float = 3.0
     beta_range: float = 3.0
-    remat: bool = False
 
     @nn.compact
     def __call__(self, x: ArrayLike, train: bool) -> Array:
@@ -298,15 +263,12 @@ class NeuralFieldSpectral(nn.Module):
         x = posenc(x, self.posenc_deg)
         # Init skip connection
         skip = 0
-        # Multi Layer Perceptron, optionally recomputing the hidden layers in
-        # the backward pass to save memory
-        hidden_layer = nn.remat(_HiddenLayer) if self.remat else _HiddenLayer
+        # Multi Layer Perceptron
         for i in range(self.depth+1):
-            x = hidden_layer(
-                dense_layer(self.width),
-                bnorm_layer() if self.do_bnorm else None,
-                self.activ
-            )(x)
+            x = dense_layer(self.width)(x)
+            if self.do_bnorm:
+                x = bnorm_layer()(x)
+            x = self.activ(x)
             # Save output for skip connection
             if i == self.skipat:
                 skip += x
@@ -367,9 +329,6 @@ class NeuralFieldPol(nn.Module):
         do_bnorm: If true, do batch normalization
         skipat: Skip connection layer
         scaling_ml: Sigmoid scaling for ml ([0, 1] -> [0, scaling_ml])
-        remat: If true, recompute the hidden layers in the backward pass
-            instead of storing their activations. Reduces the training
-            memory at the cost of extra computation.
     """
 
     posenc_deg: tuple[int] = (0, 0, 0)
@@ -382,7 +341,6 @@ class NeuralFieldPol(nn.Module):
     do_bnorm: bool = True
     skipat: int = 0
     scaling_ml: float = 1.0
-    remat: bool = False
 
     @nn.compact
     def __call__(self, x: ArrayLike, train: bool) -> Array:
@@ -405,15 +363,12 @@ class NeuralFieldPol(nn.Module):
         x = posenc(x, self.posenc_deg)
         # Init skip connection
         skip = 0
-        # Multi Layer Perceptron, optionally recomputing the hidden layers in
-        # the backward pass to save memory
-        hidden_layer = nn.remat(_HiddenLayer) if self.remat else _HiddenLayer
+        # Multi Layer Perceptron
         for i in range(self.depth+1):
-            x = hidden_layer(
-                dense_layer(self.width),
-                bnorm_layer() if self.do_bnorm else None,
-                self.activ
-            )(x)
+            x = dense_layer(self.width)(x)
+            if self.do_bnorm:
+                x = bnorm_layer()(x)
+            x = self.activ(x)
             # Save output for skip connection
             if i == self.skipat:
                 skip += x

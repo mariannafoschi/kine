@@ -67,5 +67,5 @@ width: 256
 outshift: 10
 scaling_i: 1
 
-# Recompute layers instead of storing them (less memory, more compute)
-remat: true
+# Selective checkpointing (less memory, more compute)
+selckpt: true

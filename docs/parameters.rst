@@ -141,8 +141,7 @@ Memory scales steeply with ``npix``: the DFT stores a dense
 ``(nvis × npix²)`` complex matrix per snapshot and per Fourier operator.
 Increase ``npix_out`` rather than ``npix`` when a finer output grid is all
 that is needed, and switch to the NUFFT when the DFT no longer fits in
-memory. The network also stores the hidden-layer activations of every pixel of
-every frame for the backward pass, set ``remat: true`` to roughly halve it.
+memory.
 
 
 Data Products
@@ -431,13 +430,6 @@ See also :doc:`user_guide` block 6.
      - Scaling of the linear polarization fraction channel,
        ``sigmoid(x - outshift) * scaling_ml``, i.e. the maximum fractional
        polarization the network can produce.
-   * - ``remat``
-     - bool
-     - ``false``
-     - ``False``
-     - If true, recompute the activations of each hidden layer in the
-       backward pass instead of storing them. This roughly halves the training
-       memory of the network, at the cost of extra computation per step.
    * - ``spectral_model``
      - str
      - ``free``
@@ -633,13 +625,6 @@ Keys defined by each parameter file shipped in ``parameters/``
      -
      -
      -
-     - ✓
-   * - ``remat``
-     - ✓
-     - ✓
-     - ✓
-     - ✓
-     - ✓
      - ✓
    * - ``spectral_model``
      -
