@@ -23,6 +23,8 @@ import numpy as np
 from numpy.typing import NDArray
 import scipy.interpolate as interp
 import ehtim as eh
+from ehtim import const_def as ehc
+from ehtim.observing import obs_helpers as obsh
 import ehtim.imaging.imager_utils as ehu
 import ehtim.imaging.pol_imager_utils as ehup
 
@@ -30,6 +32,7 @@ from jax import Array
 from jax import numpy as jnp
 
 from . import utils as ut
+from .fourier import NUFFT
 
 
 class Obsdata(eh.obsdata.Obsdata):
@@ -436,8 +439,10 @@ class Obsdata(eh.obsdata.Obsdata):
             obs: Self | list[Self],
             dtype: str,
             prior: eh.image.Image,
-            ttype: str = 'direct'
-    ) -> list[Array]:
+            ttype: str = 'direct',
+            *,
+            nufft_eps: float = 1e-6
+    ) -> list[Array | NUFFT]:
         """Generate data products.
 
         Args:
@@ -446,12 +451,24 @@ class Obsdata(eh.obsdata.Obsdata):
             dtype: Data product type (e.g., visI, cphaseI).
                 Last letter indicates polarization.
             prior: ehtim's Image object from which metadata is extracted.
-            ttype: Fourier transform type ('direct', 'nfft').
+            ttype: Fourier transform type:
+                'direct': Dense Fourier matrix (default).
+                'nfft': ehtim's NUFFT backend (older option).
+                'nufft': JAX NUFFT operator.
+            nufft_eps: Requested accuracy for 'nufft'.
 
         Returns:
-            List of jnp.ndarrays with data products and corresponding sigmas,
-            Fourier transformations (optional) and padding masks (optional).
+            List of targets, uncertainties, Fourier operators and optional
+            padding masks.
         """
+        # Use the same target, sigma, and A keys for both Fourier methods
+        if ttype.lower() == 'nufft':
+            if isinstance(obs, list):
+                return Obsdata._get_multiframe_nufft_data(obs, dtype, prior, nufft_eps)
+            values = Obsdata._get_static_nufft_data(obs, dtype, prior, nufft_eps)
+            if values[0].size == 0:
+                raise ValueError(f"No measurements available for {dtype}")
+            return values
         # Check whether single or list of obs
         if not isinstance(obs, list):
             # mbreve data products
@@ -525,6 +542,96 @@ class Obsdata(eh.obsdata.Obsdata):
             )
             A[i] = jnp.concatenate([A[i], pad(A[i], maxv)], axis=1)
         return ut.list_to_jaxarr(target, sigma, A, padmask)
+
+    @staticmethod
+    def _get_static_nufft_data(obs, dtype, prior, eps=1e-6):
+        """Prepare targets, uncertainties, and a NUFFT operator.
+
+        Follow ehtim's data selection without building its Fourier matrix.
+        Each visibility uses one baseline; closure products use three or four.
+        """
+        if isinstance(obs, list):
+            raise NotImplementedError("ttype='nufft' currently supports one observation")
+        # The last letter selects Stokes I, Q, U or V (e.g., visI -> vis, I)
+        product, pol = dtype[:-1], dtype[-1:]
+        if (product not in ('vis', 'amp', 'logamp', 'bs', 'cphase', 'logcamp')
+                or pol not in ('I', 'Q', 'U', 'V')):
+            raise NotImplementedError("NUFFT supports vis, amp, logamp, bs, cphase and logcamp for I/Q/U/V")
+
+        vtype = ehc.vis_poldict[pol]
+        if product in ('vis', 'amp', 'logamp'):
+            # Use the same rows and uncertainties as ehtim's visibility losses
+            unpack_fields = ['t1', 't2', 'u', 'v', vtype,
+                             ehc.amp_poldict[pol], ehc.sig_poldict[pol]]
+            # chisqdata_amp uses cached amplitudes only for Stokes I
+            cached_amp = obs.amp if product != 'vis' and pol == 'I' else None
+            if cached_amp is not None and len(cached_amp):
+                rows = cached_amp
+            else:
+                rows = obs.unpack(unpack_fields, debias=False)
+            uv, vis, amp, sigma = ehu.apply_systematic_noise_snrcut(rows, 0., 0., pol)
+            target = vis if product == 'vis' else amp
+        else:
+            # Use ehtim's closure tables, reducing cached tables to a minimal set
+            if product == 'bs':
+                rows = obs.bispec
+                if rows is None or len(rows) == 0 or pol != 'I':
+                    rows = obs.bispectra(mode='all', vtype=vtype, count='min', snrcut=0.)
+                else:
+                    rows = obsh.reduce_tri_minimal(obs, rows)
+                value_field, sigma_field, nlegs = 'bispec', 'sigmab', 3
+            elif product == 'cphase':
+                rows = obs.cphase
+                if rows is None or len(rows) == 0 or pol != 'I':
+                    rows = obs.c_phases(mode='all', vtype=vtype, count='min', uv_min=False, snrcut=0.)
+                else:
+                    rows = obsh.reduce_tri_minimal(obs, rows)
+                value_field, sigma_field, nlegs = 'cphase', 'sigmacp', 3
+            else:
+                rows = obs.logcamp
+                if rows is None or len(rows) == 0 or pol != 'I':
+                    rows = obs.c_amplitudes(mode='all', count='min', vtype=vtype,
+                                            ctype='logcamp', debias=False, snrcut=0.)
+                else:
+                    rows = obsh.reduce_quad_minimal(obs, rows, ctype='logcamp')
+                value_field, sigma_field, nlegs = 'camp', 'sigmaca', 4
+            if len(rows) == 0:
+                # An epoch may have visibilities but no complete closure triangles or quadrangles
+                target, sigma = np.empty(0), np.empty(0)
+                uv = np.empty((nlegs, 0, 2))
+            else:
+                target, sigma = rows[value_field], rows[sigma_field]
+                # Keep each closure's baseline legs together and in ehtim's order
+                uv = np.stack([np.column_stack([rows[f'u{leg}'], rows[f'v{leg}']])
+                               for leg in range(1, nlegs+1)])
+
+        operator = NUFFT.from_uv(uv, prior, eps)
+        return [jnp.asarray(target).reshape(1, -1),
+                jnp.asarray(sigma).reshape(1, -1), operator]
+
+    @staticmethod
+    def _get_multiframe_nufft_data(obslist, dtype, prior, eps=1e-6):
+        """Prepare each frame's measurements and pad them to a common length.
+
+        Keep observation order so each operator samples the matching image.
+        The padding mask excludes added rows and frames without this product.
+        """
+        if not obslist:
+            raise ValueError("At least one observation is required")
+        frames = [Obsdata._get_static_nufft_data(obs, dtype, prior, eps)
+                  for obs in obslist]
+        maxvis = max(target.shape[-1] for target, _, _ in frames)
+        if maxvis == 0:
+            raise ValueError(f"No measurements available for {dtype}")
+        # Use finite placeholders, including for log-amplitude's sigma / target
+        target = jnp.stack([jnp.pad(t[0], (0, maxvis-t.shape[-1]), constant_values=1)
+                            for t, _, _ in frames])
+        sigma = jnp.stack([jnp.pad(s[0], (0, maxvis-s.shape[-1]), constant_values=1)
+                           for _, s, _ in frames])
+        padmask = jnp.stack([jnp.arange(maxvis) < t.shape[-1]
+                             for t, _, _ in frames])
+        operator = NUFFT.stack([op for _, _, op in frames])
+        return [target, sigma, operator, padmask]
 
     @staticmethod
     def get_data_nfft(
